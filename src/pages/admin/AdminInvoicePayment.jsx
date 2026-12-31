@@ -2232,9 +2232,9 @@ async function fetchRevertedPaymentsLive(monthInput = selectedLiveMonth) {
           </div>
         </div>
         {stripePaymentOpen && stripeInvoice && (
-  <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4">
-    <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl">
-      <div className="flex items-center justify-between border-b px-5 py-4">
+  <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-2 sm:p-4">
+    <div className="w-full max-w-lg max-h-[95dvh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div className="shrink-0 flex items-center justify-between border-b px-4 py-3 sm:px-5 sm:py-4">
         <div>
           <h3 className="text-lg font-bold text-gray-900">
             Paiement par carte
@@ -2258,7 +2258,7 @@ async function fetchRevertedPaymentsLive(monthInput = selectedLiveMonth) {
         </button>
       </div>
 
-      <div className="p-5">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5">
         <div className="mb-4 rounded-lg bg-gray-50 p-3">
           <div className="flex justify-between text-sm">
             <span className="text-gray-600">

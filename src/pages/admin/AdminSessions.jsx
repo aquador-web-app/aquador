@@ -107,6 +107,13 @@ const [selectedDaySessionIds, setSelectedDaySessionIds] = useState([]);
 const [replacementDate, setReplacementDate] = useState("");
 const [dayManagementLoading, setDayManagementLoading] = useState(false);
 const [dayManagementActionLoading, setDayManagementActionLoading] = useState(false);
+const [loadedDayDate, setLoadedDayDate] = useState("");
+const [createDayMode, setCreateDayMode] = useState(false);
+const [referenceDate, setReferenceDate] = useState("");
+const [referenceSessions, setReferenceSessions] = useState([]);
+const [selectedReferenceIds, setSelectedReferenceIds] = useState([]);
+const [referenceLoading, setReferenceLoading] = useState(false);
+const [referenceLoaded, setReferenceLoaded] = useState(false);
   
 
   // courses for display in list and in form
@@ -429,6 +436,15 @@ async function loadSessionsForDate(date = dayManagementDate) {
   }
 
   setDayManagementLoading(true);
+setLoadedDayDate("");
+setDayManagementSessions([]);
+setSelectedDaySessionIds([]);
+setReplacementDate("");
+setCreateDayMode(false);
+setReferenceDate("");
+setReferenceSessions([]);
+setSelectedReferenceIds([]);
+setReferenceLoaded(false);
 
   try {
     const { data, error } = await supabase
@@ -456,8 +472,9 @@ async function loadSessionsForDate(date = dayManagementDate) {
     if (error) throw error;
 
     setDayManagementSessions(data || []);
-    setSelectedDaySessionIds([]);
-    setReplacementDate("");
+setSelectedDaySessionIds([]);
+setReplacementDate("");
+setLoadedDayDate(date);
   } catch (error) {
     console.error("loadSessionsForDate error:", error);
     await showAlert(
@@ -632,6 +649,165 @@ async function handleReproduceSessions() {
   }
 }
 
+async function loadReferenceSessions() {
+  if (!referenceDate) {
+    await showAlert("Veuillez choisir une date de référence.");
+    return;
+  }
+
+  if (referenceDate === dayManagementDate) {
+    await showAlert(
+      "La date de référence doit être différente de la date à créer."
+    );
+    return;
+  }
+
+  setReferenceLoading(true);
+  setReferenceSessions([]);
+  setSelectedReferenceIds([]);
+  setReferenceLoaded(false);
+
+  try {
+    const { data, error } = await supabase
+      .from("sessions")
+      .select(`
+        id,
+        course_id,
+        start_time,
+        duration_hours,
+        capacity,
+        status,
+        session_group,
+        booking_mode,
+        courses(name)
+      `)
+      .eq("start_date", referenceDate)
+      .eq("status", "active")
+      .order("start_time", { ascending: true });
+
+    if (error) throw error;
+
+    setReferenceSessions(data || []);
+    setSelectedReferenceIds(
+      (data || []).map((session) => session.id)
+    );
+    setReferenceLoaded(true);
+
+  } catch (error) {
+    console.error("loadReferenceSessions error:", error);
+
+    await showAlert(
+      "❌ Erreur lors du chargement : " + error.message
+    );
+  } finally {
+    setReferenceLoading(false);
+  }
+}
+
+async function handleAddExtraSessions() {
+  const targetDate = createDayMode
+    ? dayManagementDate
+    : replacementDate;
+
+  const sourceDate = createDayMode
+    ? referenceDate
+    : dayManagementDate;
+
+  const sourceIds = createDayMode
+    ? [...selectedReferenceIds]
+    : [...selectedDaySessionIds];
+
+  if (
+    createDayMode &&
+    (
+      loadedDayDate !== dayManagementDate ||
+      dayManagementSessions.length > 0 ||
+      !referenceLoaded
+    )
+  ) {
+    await showAlert(
+      "Veuillez charger la journée et les séances de référence."
+    );
+    return;
+  }
+
+  if (!sourceIds.length) {
+    await showAlert(
+      "Veuillez sélectionner au moins une séance."
+    );
+    return;
+  }
+
+  if (!targetDate || !sourceDate) {
+    await showAlert("Veuillez choisir les dates.");
+    return;
+  }
+
+  if (targetDate === sourceDate) {
+    await showAlert(
+      "La nouvelle date doit être différente de la date d'origine."
+    );
+    return;
+  }
+
+  const confirmed = await showConfirm(
+    `Créer ${sourceIds.length} séance(s) supplémentaire(s) le ${formatDateFrSafe(
+      targetDate
+    )} ? Les séances d'origine resteront inchangées.`
+  );
+
+  if (!confirmed) return;
+
+  setDayManagementActionLoading(true);
+
+  try {
+    const { data, error } = await supabase.rpc(
+      "admin_add_extra_sessions",
+      {
+        p_source_session_ids: sourceIds,
+        p_target_date: targetDate,
+      }
+    );
+
+    if (error) throw error;
+
+    const createdCount = data?.length ?? sourceIds.length;
+
+    await fetchSeries();
+
+    setExpanded({});
+    setSessionsBySeries({});
+
+    setDayManagementDate(targetDate);
+    await loadSessionsForDate(targetDate);
+
+    await showAlert(
+      `✅ ${createdCount} séance(s) supplémentaire(s) créée(s) le ${formatDateFrSafe(
+        targetDate
+      )}.`
+    );
+  } catch (error) {
+    console.error("handleAddExtraSessions error:", error);
+
+    let message = error.message || "Erreur inconnue.";
+
+    if (
+      error.code === "23505" ||
+      message.includes("ux_sessions_unique") ||
+      message.includes("duplicate key")
+    ) {
+      message =
+        "Une ou plusieurs séances existent déjà à cette date et à cette heure.";
+    }
+
+    await showAlert(
+      "❌ Impossible de créer les séances supplémentaires : " +
+        message
+    );
+  } finally {
+    setDayManagementActionLoading(false);
+  }
+}
 
   async function handleSave(e) {
     e?.preventDefault?.();
@@ -1017,7 +1193,7 @@ const filteredSeries = useMemo(() => {
             </h3>
 
             <p className="text-sm text-gray-500 mt-1">
-              Annuler, restaurer ou reproduire certaines séances d'une journée.
+              Annuler, restaurer, déplacer ou créer des séances supplémentaires.
             </p>
           </div>
         </div>
@@ -1030,22 +1206,38 @@ const filteredSeries = useMemo(() => {
             </span>
 
             <input
-              type="date"
-              value={dayManagementDate}
-              onChange={(e) => {
-                setDayManagementDate(e.target.value);
-                setDayManagementSessions([]);
-                setSelectedDaySessionIds([]);
-                setReplacementDate("");
-              }}
-              className="border p-2 rounded w-full"
-            />
+  type="date"
+  value={dayManagementDate}
+  disabled={
+    dayManagementLoading ||
+    dayManagementActionLoading ||
+    referenceLoading
+  }
+  onChange={(e) => {
+    setDayManagementDate(e.target.value);
+    setDayManagementSessions([]);
+    setSelectedDaySessionIds([]);
+    setReplacementDate("");
+    setLoadedDayDate("");
+    setCreateDayMode(false);
+    setReferenceDate("");
+    setReferenceSessions([]);
+    setSelectedReferenceIds([]);
+    setReferenceLoaded(false);
+  }}
+  className="border p-2 rounded w-full"
+/>
           </label>
 
           <button
             type="button"
             onClick={() => loadSessionsForDate()}
-            disabled={!dayManagementDate || dayManagementLoading}
+            disabled={
+  !dayManagementDate ||
+  dayManagementLoading ||
+  dayManagementActionLoading ||
+  referenceLoading
+}
             className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {dayManagementLoading
@@ -1188,14 +1380,14 @@ const filteredSeries = useMemo(() => {
             {/* Reproduction */}
             <div className="mt-5 pt-4 border-t">
               <h4 className="font-semibold mb-1">
-                Reproduire les séances du{" "}
-                {formatDateFrSafe(dayManagementDate)}
-              </h4>
+  Reproduire les séances du{" "}
+  {formatDateFrSafe(dayManagementDate)}
+</h4>
 
-              <p className="text-sm text-gray-500 mb-3">
-                Sélectionnez les séances annulées à déplacer vers une
-                nouvelle date.
-              </p>
+<p className="text-sm text-gray-500 mb-3">
+  Sélectionnez les séances à déplacer ou à copier vers une
+  nouvelle date.
+</p>
 
               <div className="flex flex-wrap items-end gap-3">
                 <label className="min-w-[220px]">
@@ -1214,36 +1406,291 @@ const filteredSeries = useMemo(() => {
                 </label>
 
                 <button
-                  type="button"
-                  onClick={handleReproduceSessions}
-                  disabled={
-                    !selectedDaySessionIds.length ||
-                    !replacementDate ||
-                    dayManagementActionLoading
-                  }
-                  className="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {dayManagementActionLoading
-                    ? "Traitement..."
-                    : "Reproduire la sélection"}
-                </button>
+  type="button"
+  onClick={handleReproduceSessions}
+  disabled={
+    !selectedDaySessionIds.length ||
+    !replacementDate ||
+    dayManagementActionLoading
+  }
+  className="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed"
+>
+  {dayManagementActionLoading
+    ? "Traitement..."
+    : "Créer un remplacement"}
+</button>
+
+<button
+  type="button"
+  onClick={handleAddExtraSessions}
+  disabled={
+    !selectedDaySessionIds.length ||
+    !replacementDate ||
+    dayManagementActionLoading
+  }
+  className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+>
+  {dayManagementActionLoading
+    ? "Traitement..."
+    : "Créer des séances supplémentaires"}
+</button>
               </div>
 
-              <p className="text-xs text-gray-500 mt-2">
-                La nouvelle séance conservera la période académique et
-                le groupe d'élèves de la séance d'origine.
-              </p>
+              <div className="text-xs text-gray-500 mt-3 space-y-1">
+  <p>
+    <strong>Remplacement :</strong> les séances d'origine
+    doivent être annulées. Leur date académique est conservée.
+  </p>
+
+  <p>
+    <strong>Séances supplémentaires :</strong> les séances
+    d'origine restent inchangées. Les nouvelles séances
+    comptent pour leur propre date académique.
+  </p>
+
+  <p>
+    Dans les deux cas, les groupes d'élèves sont conservés.
+  </p>
+</div>
             </div>
           </>
         )}
 
         {!dayManagementLoading &&
-          dayManagementDate &&
-          dayManagementSessions.length === 0 && (
-            <p className="text-sm text-gray-500 mt-3">
-              Chargez cette date pour afficher les séances disponibles.
-            </p>
+  dayManagementDate &&
+  dayManagementSessions.length === 0 && (
+    <div className="mt-4">
+
+      {loadedDayDate !== dayManagementDate ? (
+        <p className="text-sm text-gray-500">
+          Chargez cette date pour afficher les séances disponibles.
+        </p>
+      ) : (
+        <div className="border rounded-lg bg-gray-50 p-4">
+
+          <p className="font-medium text-gray-700">
+            Aucune séance prévue pour le{" "}
+            {formatDateFrSafe(dayManagementDate)}.
+          </p>
+
+          {!createDayMode && (
+            <button
+              type="button"
+              onClick={() => setCreateDayMode(true)}
+              disabled={dayManagementActionLoading}
+              className="mt-3 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
+            >
+              + Créer une journée de cours
+            </button>
           )}
+
+          {createDayMode && (
+            <div className="mt-4 pt-4 border-t">
+
+              <h4 className="font-semibold text-lg mb-1">
+                Créer la journée du{" "}
+                {formatDateFrSafe(dayManagementDate)}
+              </h4>
+
+              <p className="text-sm text-gray-500 mb-4">
+                Choisissez une journée existante comme modèle.
+                Les séances d'origine resteront inchangées.
+              </p>
+
+              <div className="flex flex-wrap items-end gap-3">
+
+                <label className="min-w-[220px]">
+                  <span className="block text-sm font-medium mb-1">
+                    Date de référence
+                  </span>
+
+                  <input
+                    type="date"
+                    value={referenceDate}
+                    disabled={
+                      referenceLoading ||
+                      dayManagementActionLoading
+                    }
+                    onChange={(e) => {
+                      setReferenceDate(e.target.value);
+                      setReferenceSessions([]);
+                      setSelectedReferenceIds([]);
+                      setReferenceLoaded(false);
+                    }}
+                    className="border p-2 rounded w-full"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={loadReferenceSessions}
+                  disabled={
+                    !referenceDate ||
+                    referenceDate === dayManagementDate ||
+                    referenceLoading ||
+                    dayManagementActionLoading
+                  }
+                  className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {referenceLoading
+                    ? "Chargement..."
+                    : "Charger les séances"}
+                </button>
+
+              </div>
+
+              {referenceLoaded &&
+                referenceSessions.length === 0 && (
+                  <p className="text-sm text-orange-600 mt-3">
+                    Aucune séance active à cette date.
+                    Veuillez choisir une autre date de référence.
+                  </p>
+                )}
+
+              {referenceSessions.length > 0 && (
+                <>
+                  <div className="border rounded overflow-x-auto mt-4">
+
+                    <table className="min-w-full bg-white">
+
+                      <thead className="bg-gray-100">
+                        <tr>
+                          <th className="p-2 text-center w-12">
+                            <input
+                              type="checkbox"
+                              disabled={dayManagementActionLoading}
+                              checked={
+                                selectedReferenceIds.length ===
+                                referenceSessions.length
+                              }
+                              onChange={() =>
+                                setSelectedReferenceIds(
+                                  selectedReferenceIds.length ===
+                                  referenceSessions.length
+                                    ? []
+                                    : referenceSessions.map(
+                                        (session) => session.id
+                                      )
+                                )
+                              }
+                            />
+                          </th>
+
+                          <th className="p-2 text-left">Cours</th>
+                          <th className="p-2 text-left">Heure</th>
+                          <th className="p-2 text-left">Durée</th>
+                          <th className="p-2 text-left">Capacité</th>
+                        </tr>
+                      </thead>
+
+                      <tbody>
+                        {referenceSessions.map((session) => (
+                          <tr
+                            key={session.id}
+                            className={`border-t ${
+                              selectedReferenceIds.includes(session.id)
+                                ? "bg-blue-50"
+                                : ""
+                            }`}
+                          >
+                            <td className="p-2 text-center">
+                              <input
+                                type="checkbox"
+                                disabled={dayManagementActionLoading}
+                                checked={selectedReferenceIds.includes(
+                                  session.id
+                                )}
+                                onChange={() =>
+                                  setSelectedReferenceIds((current) =>
+                                    current.includes(session.id)
+                                      ? current.filter(
+                                          (id) => id !== session.id
+                                        )
+                                      : [...current, session.id]
+                                  )
+                                }
+                              />
+                            </td>
+
+                            <td className="p-2">
+                              {session.courses?.name ||
+                                courseNameById.get(session.course_id) ||
+                                "—"}
+                            </td>
+
+                            <td className="p-2">
+                              {session.start_time?.slice(0, 5)}
+                            </td>
+
+                            <td className="p-2">
+                              {session.duration_hours}h
+                            </td>
+
+                            <td className="p-2">
+                              {session.capacity}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+
+                    </table>
+
+                  </div>
+
+                  <p className="text-sm text-gray-600 mt-3">
+                    {selectedReferenceIds.length} séance(s)
+                    sélectionnée(s)
+                  </p>
+                </>
+              )}
+
+              <div className="flex flex-wrap gap-3 mt-4">
+
+                <button
+                  type="button"
+                  onClick={handleAddExtraSessions}
+                  disabled={
+                    !referenceLoaded ||
+                    !selectedReferenceIds.length ||
+                    referenceLoading ||
+                    dayManagementActionLoading
+                  }
+                  className="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {dayManagementActionLoading
+                    ? "Création en cours..."
+                    : `Créer les ${selectedReferenceIds.length} séance(s) du ${formatDateFrSafe(
+                        dayManagementDate
+                      )}`}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    referenceLoading ||
+                    dayManagementActionLoading
+                  }
+                  onClick={() => {
+                    setCreateDayMode(false);
+                    setReferenceDate("");
+                    setReferenceSessions([]);
+                    setSelectedReferenceIds([]);
+                    setReferenceLoaded(false);
+                  }}
+                  className="px-4 py-2 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50"
+                >
+                  Annuler
+                </button>
+
+              </div>
+
+            </div>
+          )}
+
+        </div>
+      )}
+    </div>
+  )}
       </div>
 
       {/* Series list */}
